@@ -13,6 +13,7 @@
 #include "common/types.h"
 
 void broadcast_room_list();
+void broadcast_member_list();
 
 struct server_upload_t {
     QString upload_id;
@@ -124,8 +125,8 @@ inline void handle_file_upload_chunk(QTcpSocket* client_socket, asn1_node elemen
 
         QSqlQuery insert_q(db);
         insert_q.prepare("INSERT INTO messages (room_id, sender_id, payload, type) VALUES (?, ?, ?, ?) RETURNING id, server_timestamp");
-        insert_q.addBindValue(room_id);
-        insert_q.addBindValue(client_state.id);
+        insert_q.addBindValue(qulonglong(room_id));
+        insert_q.addBindValue(qulonglong(client_state.id));
         insert_q.addBindValue(rel_path.toUtf8());
         insert_q.addBindValue(up.msg_type);
 
@@ -138,7 +139,7 @@ inline void handle_file_upload_chunk(QTcpSocket* client_socket, asn1_node elemen
         uint64_t msg_id = insert_q.value(0).toULongLong();
         uint64_t timestamp = insert_q.value(1).toULongLong();
 
-        QString sender_avatar = db_scalar(db, "SELECT avatar_path FROM users WHERE id = ?", {client_state.id}).toString();
+        QString sender_avatar = db_scalar(db, "SELECT avatar_path FROM users WHERE id = ?", {qulonglong(client_state.id)}).toString();
 
         // Broadcast to clients currently in this room
         asn1_node msg_elem = NULL;
@@ -311,7 +312,7 @@ inline void handle_avatar_upload_chunk(QTcpSocket* client_socket, asn1_node elem
         QString final_abs = avt_dir + "/" + final_name;
 
         // Delete old avatar file if present
-        QString old_avatar = db_scalar(db, "SELECT avatar_path FROM users WHERE id = ?", {client_state.id}).toString();
+        QString old_avatar = db_scalar(db, "SELECT avatar_path FROM users WHERE id = ?", {qulonglong(client_state.id)}).toString();
         if (!old_avatar.isEmpty()) {
             QString old_abs = QCoreApplication::applicationDirPath() + "/" + old_avatar;
             QFile::remove(old_abs);
@@ -325,7 +326,7 @@ inline void handle_avatar_upload_chunk(QTcpSocket* client_socket, asn1_node elem
         }
 
         QString rel_path = "files/avt/" + final_name;
-        db_update(db, "UPDATE users SET avatar_path = ? WHERE id = ?", {rel_path, client_state.id});
+        db_update(db, "UPDATE users SET avatar_path = ? WHERE id = ?", {rel_path, qulonglong(client_state.id)});
         client_state.avatar_path = rel_path;
         // qDebug() << "Avatar updated for user" << client_state.id << "->" << rel_path;
 
@@ -333,6 +334,7 @@ inline void handle_avatar_upload_chunk(QTcpSocket* client_socket, asn1_node elem
         if (client_state.current_voice_room_id > 0) {
             broadcast_room_list();
         }
+        broadcast_member_list();
     }
 }
 

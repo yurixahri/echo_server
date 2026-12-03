@@ -39,6 +39,16 @@ inline void run_database_migrations() {
            "FOREIGN KEY(role_id) REFERENCES roles(id) ON DELETE CASCADE, "
            "PRIMARY KEY(user_id, role_id));");
 
+    q.exec("CREATE TABLE IF NOT EXISTS bans ("
+           "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+           "user_id INTEGER UNIQUE NOT NULL, "
+           "uuid TEXT NOT NULL, "
+           "name TEXT NOT NULL, "
+           "ip TEXT DEFAULT '', "
+           "reason TEXT DEFAULT '', "
+           "banned_by INTEGER DEFAULT 0, "
+           "banned_at INTEGER DEFAULT (unixepoch()));");
+
     // 2. Check and add columns to rooms table
     q.exec("PRAGMA table_info(rooms);");
     QSet<QString> room_cols;

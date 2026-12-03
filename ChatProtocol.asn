@@ -35,7 +35,16 @@ ChatProtocol DEFINITIONS EXPLICIT TAGS ::= BEGIN
 		update-room					[31] UpdateRoom,
 		poke-user					[32] PokeUser,
 		get-members-req				[33] GetMembersReq,
-		get-member-detail-req		[34] GetMemberDetailReq
+		get-member-detail-req		[34] GetMemberDetailReq,
+		stream-state-update			[35] StreamStateUpdate,
+		stream-watch-req			[36] StreamWatchReq,
+		get-stream-info-req			[37] GetStreamInfoReq,
+		stream-info					[38] StreamInfo,
+		ban-user					[39] BanUser,
+		unban-user					[40] UnbanUser,
+		get-ban-list-req			[41] GetBanListReq,
+		ban-list					[42] BanList,
+		delete-user					[43] DeleteUser
     }
 
     ChatMessage ::= SEQUENCE {
@@ -99,7 +108,8 @@ ChatProtocol DEFINITIONS EXPLICIT TAGS ::= BEGIN
 		name    		UTF8String,
 		avatar  		UTF8String,
 		is-mute 		BOOLEAN,
-		is-deaf 		BOOLEAN
+		is-deaf 		BOOLEAN,
+		is-streaming	BOOLEAN OPTIONAL
 	}
 
 	MemberDetail ::= SEQUENCE {
@@ -267,6 +277,62 @@ ChatProtocol DEFINITIONS EXPLICIT TAGS ::= BEGIN
 
 	GetMemberDetailReq ::= SEQUENCE {
 		user-id 				INTEGER
+	}
+
+	StreamStateUpdate ::= SEQUENCE {
+		is-streaming			BOOLEAN,
+		source-type				INTEGER,
+		width					INTEGER,
+		height					INTEGER,
+		fps						INTEGER,
+		target-bitrate-kbps		INTEGER,
+		title					UTF8String OPTIONAL
+	}
+
+	StreamWatchReq ::= SEQUENCE {
+		streamer-id				INTEGER,
+		watch					BOOLEAN
+	}
+
+	GetStreamInfoReq ::= SEQUENCE {
+		streamer-id				INTEGER
+	}
+
+	StreamInfo ::= SEQUENCE {
+		streamer-id				INTEGER,
+		room-id					INTEGER,
+		is-streaming			BOOLEAN,
+		source-type				INTEGER,
+		width					INTEGER,
+		height					INTEGER,
+		fps						INTEGER,
+		bitrate-kbps			INTEGER,
+		viewer-count			INTEGER,
+		title					UTF8String OPTIONAL
+	}
+
+	BanUser ::= SEQUENCE {
+		user-id					INTEGER,
+		reason					UTF8String OPTIONAL
+	}
+
+	UnbanUser ::= SEQUENCE {
+		user-id					INTEGER
+	}
+
+	GetBanListReq ::= SEQUENCE {
+		dummy					INTEGER OPTIONAL
+	}
+
+	BanList ::= SEQUENCE OF SEQUENCE {
+		user-id					INTEGER,
+		name					UTF8String,
+		reason					UTF8String,
+		banned-at				INTEGER
+	}
+
+	DeleteUser ::= SEQUENCE {
+		user-id					INTEGER
 	}
 
 END

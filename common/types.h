@@ -52,7 +52,16 @@ enum ASN1_EVENT{
     UPDATE_ROOM,
     POKE_USER,
     GET_MEMBERS_REQ,
-    GET_MEMBER_DETAIL_REQ
+    GET_MEMBER_DETAIL_REQ,
+    STREAM_STATE_UPDATE,
+    STREAM_WATCH_REQ,
+    GET_STREAM_INFO_REQ,
+    STREAM_INFO,
+    BAN_USER,
+    UNBAN_USER,
+    GET_BAN_LIST_REQ,
+    BAN_LIST,
+    DELETE_USER
 };
 
 enum ASN1_RESPONE_EVENT{
@@ -75,7 +84,12 @@ enum ASN1_RESPONE_EVENT{
     RESPONSE_PERMS_UPDATED,
     RESPONSE_POKE_USER,
     RESPONSE_POKED,
-    RESPONSE_CHAT
+    RESPONSE_CHAT,
+    RESPONSE_BAN_USER,
+    RESPONSE_UNBAN_USER,
+    RESPONSE_BANNED,
+    RESPONSE_DELETE_USER,
+    RESPONSE_USER_DELETED
 };
 
 enum MESSAGE_TYPE{
@@ -131,6 +145,36 @@ struct voice_user_t {
     QString avatar;
     bool is_mute = false;
     bool is_deaf = false;
+    bool is_streaming = false;
+};
+
+enum STREAM_SOURCE_TYPE : uint8_t {
+    STREAM_SOURCE_SCREEN = 0,
+    STREAM_SOURCE_WINDOW = 1,
+    STREAM_SOURCE_CAMERA = 2
+};
+
+enum STREAM_CODEC_ID : uint8_t {
+    STREAM_CODEC_H264 = 0,
+    STREAM_CODEC_MPEG4 = 1
+};
+
+enum STREAM_CHUNK_FLAGS : uint8_t {
+    STREAM_FLAG_KEYFRAME = 1 << 0,
+    STREAM_FLAG_ZLIB     = 1 << 1
+};
+
+struct stream_info_t {
+    uint64_t streamer_id = 0;
+    uint64_t room_id = 0;
+    bool is_streaming = false;
+    uint8_t source_type = STREAM_SOURCE_SCREEN;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t fps = 0;
+    uint32_t bitrate_kbps = 0;
+    uint32_t viewer_count = 0;
+    QString title;
 };
 
 struct role_t {
@@ -149,19 +193,34 @@ enum VOICE_PACKET_TYPE {
     VOICE_PING = 1,
     VOICE_DATA = 2,
     VOICE_LEAVE = 3,
-    VOICE_STATE = 4
+    VOICE_STATE = 4,
+    STREAM_VIDEO_DATA = 10,
+    STREAM_KEYFRAME_REQ = 11,
+    STREAM_AUDIO_DATA = 12
 };
 
 #pragma pack(push, 1)
 struct voice_packet_header_t {
     uint32_t magic = 0x4543484F; // 'ECHO'
-    uint8_t packet_type = 0;      // VOICE_PACKET_TYPE
+    uint8_t packet_type = 0;      // VOICE_PACKET_TYPE (packet tag)
     uint64_t user_id = 0;
     uint64_t room_id = 0;
     uint32_t seq = 0;
     uint8_t is_mute = 0;
     uint8_t is_deaf = 0;
     uint16_t payload_size = 0;
+};
+
+struct stream_chunk_header_t {
+    uint32_t frame_id = 0;
+    uint16_t chunk_index = 0;
+    uint16_t chunk_count = 0;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    uint8_t codec_id = 0;     // STREAM_CODEC_ID
+    uint8_t flags = 0;        // STREAM_CHUNK_FLAGS
+    uint8_t source_type = 0;  // STREAM_SOURCE_TYPE
+    uint8_t reserved = 0;
 };
 #pragma pack(pop)
 

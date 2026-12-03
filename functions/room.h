@@ -66,6 +66,7 @@ inline void send_room_list_packet(QTcpSocket* client_socket) {
                         vu.is_mute = voice_peers[st.id].is_mute;
                         vu.is_deaf = voice_peers[st.id].is_deaf;
                     }
+                    vu.is_streaming = stream_sessions.contains(st.id) && stream_sessions[st.id].is_streaming;
                     v_users.append(vu);
                 }
             }
@@ -87,6 +88,7 @@ inline void send_room_list_packet(QTcpSocket* client_socket) {
                 asn1_write_string(element, (u_prefix + ".avatar").toUtf8().constData(), vu.avatar);
                 asn1_write_bool(element, (u_prefix + ".is-mute").toUtf8().constData(), vu.is_mute);
                 asn1_write_bool(element, (u_prefix + ".is-deaf").toUtf8().constData(), vu.is_deaf);
+                asn1_write_bool(element, (u_prefix + ".is-streaming").toUtf8().constData(), vu.is_streaming);
             }
         }
 
@@ -137,7 +139,7 @@ inline void handle_create_room(QTcpSocket* client_socket, asn1_node element) {
     QVariant room_id = db_scalar(db,
         "INSERT INTO rooms(name, password, limit_clients, needed_voice_join_power, needed_chat_join_power, needed_speak_power) "
         "VALUES(?, ?, ?, ?, ?, ?) RETURNING id;",
-        {name, password.isEmpty() ? QVariant() : password, limit_clients, needed_voice, needed_chat, needed_speak});
+        {name, password.isEmpty() ? QVariant() : password, qulonglong(limit_clients), qulonglong(needed_voice), qulonglong(needed_chat), qulonglong(needed_speak)});
 
     if (!room_id.isValid()) {
         // qDebug() << "Failed to insert room into database";
@@ -162,7 +164,7 @@ inline void send_room_message_history(QTcpSocket* client_socket, uint64_t room_i
                   "JOIN users u ON m.sender_id = u.id "
                   "WHERE m.room_id = ? AND m.is_deleted = 0 "
                   "ORDER BY m.id DESC LIMIT ?");
-        q.addBindValue(room_id);
+        q.addBindValue(qulonglong(room_id));
         q.addBindValue(limit);
     } else {
         q.prepare("SELECT m.id, m.sender_id, u.name, m.payload, m.server_timestamp, m.type, COALESCE(u.avatar_path, '') "
@@ -170,8 +172,8 @@ inline void send_room_message_history(QTcpSocket* client_socket, uint64_t room_i
                   "JOIN users u ON m.sender_id = u.id "
                   "WHERE m.room_id = ? AND m.is_deleted = 0 AND m.id < ? "
                   "ORDER BY m.id DESC LIMIT ?");
-        q.addBindValue(room_id);
-        q.addBindValue(before_id);
+        q.addBindValue(qulonglong(room_id));
+        q.addBindValue(qulonglong(before_id));
         q.addBindValue(limit);
     }
 
@@ -243,7 +245,7 @@ inline void handle_join_room(QTcpSocket* client_socket, asn1_node element) {
 
     QSqlQuery query(db);
     query.prepare("SELECT password, limit_clients, needed_voice_join_power, needed_chat_join_power, needed_speak_power FROM rooms WHERE id = ?");
-    query.addBindValue(room_id);
+    query.addBindValue(qulonglong(room_id));
     if (!query.exec() || !query.next()) {
         send_tcp_response_event(client_socket, ASN1_RESPONE_EVENT::RESPONSE_JOIN_ROOM, FAILED, "Room not found");
         return;
@@ -348,8 +350,8 @@ inline void handle_chat_message(QTcpSocket* client_socket, asn1_node element) {
     QByteArray payload = content.toUtf8();
     QSqlQuery insert_q(db);
     insert_q.prepare("INSERT INTO messages (room_id, sender_id, payload, type) VALUES (?, ?, ?, 1) RETURNING id, server_timestamp");
-    insert_q.addBindValue(room_id);
-    insert_q.addBindValue(client_state.id);
+    insert_q.addBindValue(qulonglong(room_id));
+    insert_q.addBindValue(qulonglong(client_state.id));
     insert_q.addBindValue(payload);
 
     if (!insert_q.exec() || !insert_q.next()) {
@@ -360,7 +362,7 @@ inline void handle_chat_message(QTcpSocket* client_socket, asn1_node element) {
     uint64_t msg_id = insert_q.value(0).toULongLong();
     uint64_t timestamp = insert_q.value(1).toULongLong();
 
-    QString sender_avatar = db_scalar(db, "SELECT avatar_path FROM users WHERE id = ?", {client_state.id}).toString();
+    QString sender_avatar = db_scalar(db, "SELECT avatar_path FROM users WHERE id = ?", {qulonglong(client_state.id)}).toString();
 
     // Broadcast only to clients currently in this room
     asn1_node msg_elem = NULL;
@@ -394,8 +396,8 @@ inline void handle_delete_msg(QTcpSocket* client_socket, asn1_node element) {
 
     QSqlQuery q(db);
     q.prepare("SELECT sender_id, payload, type FROM messages WHERE id = ? AND room_id = ?");
-    q.addBindValue(msg_id);
-    q.addBindValue(room_id);
+    q.addBindValue(qulonglong(msg_id));
+    q.addBindValue(qulonglong(room_id));
     if (!q.exec() || !q.next()) return;
 
     uint64_t sender_id = q.value(0).toULongLong();
@@ -418,7 +420,7 @@ inline void handle_delete_msg(QTcpSocket* client_socket, asn1_node element) {
     }
 
     // Hard delete row from database for maximum privacy
-    db_update(db, "DELETE FROM messages WHERE id = ?", {msg_id});
+    db_update(db, "DELETE FROM messages WHERE id = ?", {qulonglong(msg_id)});
     // qDebug() << "Message row" << msg_id << "permanently deleted by user" << client_state.id;
 
     asn1_node del_elem = NULL;
@@ -443,7 +445,7 @@ inline void handle_update_server_settings(QTcpSocket* client_socket, asn1_node e
         return;
     }
 
-    bool is_admin = db_scalar(db, "SELECT is_admin FROM users WHERE id = ?", {client_state.id}).toBool();
+    bool is_admin = db_scalar(db, "SELECT is_admin FROM users WHERE id = ?", {qulonglong(client_state.id)}).toBool();
     if (!is_admin) {
         send_tcp_response_event(client_socket, ASN1_RESPONE_EVENT::RESPONSE_UPDATE_SERVER_SETTINGS, FAILED, "Admin privilege required");
         return;
@@ -545,11 +547,11 @@ inline void handle_update_room(QTcpSocket* client_socket, asn1_node element) {
 
     bool ok = false;
     if (password == "__CLEAR__") {
-        ok = db_update(db, "UPDATE rooms SET name = ?, password = NULL, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, v_power, c_power, s_power, room_id});
+        ok = db_update(db, "UPDATE rooms SET name = ?, password = NULL, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(room_id)});
     } else if (!password.isEmpty()) {
-        ok = db_update(db, "UPDATE rooms SET name = ?, password = ?, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, password, v_power, c_power, s_power, room_id});
+        ok = db_update(db, "UPDATE rooms SET name = ?, password = ?, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, password, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(room_id)});
     } else {
-        ok = db_update(db, "UPDATE rooms SET name = ?, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, v_power, c_power, s_power, room_id});
+        ok = db_update(db, "UPDATE rooms SET name = ?, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(room_id)});
     }
 
     if (ok) {

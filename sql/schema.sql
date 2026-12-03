@@ -78,6 +78,17 @@ CREATE TABLE server_settings (
     value           TEXT
 );
 
+CREATE TABLE bans (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER UNIQUE NOT NULL,
+    uuid            TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    ip              TEXT DEFAULT '',
+    reason          TEXT DEFAULT '',
+    banned_by       INTEGER DEFAULT 0,
+    banned_at       INTEGER DEFAULT (unixepoch())
+);
+
 
 INSERT INTO message_type(id, name) VALUES
     (1, 'text'),

@@ -1,27 +1,44 @@
 QT = core network sql
 
 CONFIG += c++20 cmdline
+VERSION = 1.0.3
+DEFINES += ECHO_SERVER_VERSION=\\\"$$VERSION\\\"
+
+# Release build size optimizations (strip symbols + dead-code elimination)
+CONFIG(release, debug|release) {
+    QMAKE_CXXFLAGS_RELEASE += -Os -ffunction-sections -fdata-sections
+    QMAKE_CFLAGS_RELEASE   += -Os -ffunction-sections -fdata-sections
+    QMAKE_LFLAGS_RELEASE   += -Wl,--gc-sections -s
+}
 
 # You can make your code fail to compile if it uses deprecated APIs.
 # In order to do so, uncomment the following line.
 #DEFINES += QT_DISABLE_DEPRECATED_BEFORE=0x060000    # disables all the APIs deprecated before Qt 6.0.0
-QMAKE_LIBS += -ltasn1 -lz
+win32 {
+    QMAKE_LIBS += -ltasn1 -lz -lbcrypt -lcrypt32
+}
+unix {
+    QMAKE_LIBS += -ltasn1 -lz
+    QMAKE_LFLAGS += -Wl,-rpath,\'\$\$ORIGIN/lib\'
+}
 
 SOURCE_SQL_DIR = $$PWD/sql
 SOURCE_ASN1_DEF = $$PWD/ChatProtocol.asn
-CONFIG(debug, debug|release) {
-    DEST_SQL_DIR = $$OUT_PWD/debug/sql
-    DEST_DIR = $$OUT_PWD/debug
-} else {
-    DEST_SQL_DIR = $$OUT_PWD/release/sql
-    DEST_DIR = $$OUT_PWD/release
-}
-
 win32 {
+    CONFIG(debug, debug|release) {
+        DEST_SQL_DIR = $$OUT_PWD/debug/sql
+        DEST_DIR = $$OUT_PWD/debug
+    } else {
+        DEST_SQL_DIR = $$OUT_PWD/release/sql
+        DEST_DIR = $$OUT_PWD/release
+    }
     SOURCE_SQL_DIR ~= s,/,\\,g
     DEST_SQL_DIR   ~= s,/,\\,g
     DEST_DIR ~= s,/,\\,g
     SOURCE_ASN1_DEF ~= s,/,\\,g
+} else {
+    DEST_SQL_DIR = $$OUT_PWD/sql
+    DEST_DIR = $$OUT_PWD
 }
 
 
@@ -47,6 +64,7 @@ HEADERS += \
     functions/file.h \
     functions/role.h \
     functions/room.h \
+    functions/stream.h \
     functions/user.h \
     functions/voice.h \
     utils/asn1_parser.h \

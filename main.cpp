@@ -2,12 +2,50 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QDebug>
+#include <cstdio>
 #include "utils/asn1_parser.h"
 #include "functions/user.h"
 #include "functions/room.h"
 #include "functions/file.h"
 #include "functions/role.h"
+#include "functions/stream.h"
 #include "db/db.h"
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifdef ERROR
+#undef ERROR
+#endif
+#endif
+
+#ifndef ECHO_SERVER_VERSION
+#define ECHO_SERVER_VERSION "1.0.3"
+#endif
+
+static void print_startup_banner() {
+#ifdef Q_OS_WIN
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+    static const char *kLogo =           
+        "\n"
+        "__╱╲╲╲╲╲╲╲╲╲╲╲╲╲╲╲________________╱╲╲╲_______________________\n"
+        " _╲╱╲╲╲╱╱╱╱╱╱╱╱╱╱╱________________╲╱╲╲╲_______________________\n"
+        "  _╲╱╲╲╲___________________________╲╱╲╲╲_______________________\n"
+        "   _╲╱╲╲╲╲╲╲╲╲╲╲╲_________╱╲╲╲╲╲╲╲╲_╲╱╲╲╲_____________╱╲╲╲╲╲____\n"
+        "    _╲╱╲╲╲╱╱╱╱╱╱╱________╱╲╲╲╱╱╱╱╱╱__╲╱╲╲╲╲╲╲╲╲╲╲____╱╲╲╲╱╱╱╲╲╲__\n"
+        "     _╲╱╲╲╲______________╱╲╲╲_________╲╱╲╲╲╱╱╱╱╱╲╲╲__╱╲╲╲__╲╱╱╲╲╲_\n"
+        "      _╲╱╲╲╲_____________╲╱╱╲╲╲________╲╱╲╲╲___╲╱╲╲╲_╲╱╱╲╲╲__╱╲╲╲__\n"
+        "       _╲╱╲╲╲╲╲╲╲╲╲╲╲╲╲╲╲__╲╱╱╱╲╲╲╲╲╲╲╲_╲╱╲╲╲___╲╱╲╲╲__╲╱╱╱╲╲╲╲╲╱___\n"
+        "        _╲╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱_____╲╱╱╱╱╱╱╱╱__╲╱╱╱____╲╱╱╱_____╲╱╱╱╱╱_____\n";
+    std::puts(kLogo);
+    std::printf("  Echo Server v%s  |  Qt %s\n\n", ECHO_SERVER_VERSION, qVersion());
+    std::fflush(stdout);
+}
 
 QMap<QTcpSocket*, client_state_t> client_state_map;
 QSqlDatabase db;
@@ -16,6 +54,7 @@ qint64 server_start_timestamp = 0;
 
 int main(int argc, char *argv[]) {
     QCoreApplication a(argc, argv);
+    print_startup_banner();
     server_start_timestamp = QDateTime::currentSecsSinceEpoch();
 
     quint16 port = 5555;
@@ -74,6 +113,13 @@ int main(int argc, char *argv[]) {
     def.on(ASN1_EVENT::POKE_USER, handle_poke_user);
     def.on(ASN1_EVENT::GET_MEMBERS_REQ, handle_get_members);
     def.on(ASN1_EVENT::GET_MEMBER_DETAIL_REQ, handle_get_member_detail);
+    def.on(ASN1_EVENT::STREAM_STATE_UPDATE, handle_stream_state_update);
+    def.on(ASN1_EVENT::STREAM_WATCH_REQ, handle_stream_watch_req);
+    def.on(ASN1_EVENT::GET_STREAM_INFO_REQ, handle_get_stream_info_req);
+    def.on(ASN1_EVENT::BAN_USER, handle_ban_user);
+    def.on(ASN1_EVENT::UNBAN_USER, handle_unban_user);
+    def.on(ASN1_EVENT::GET_BAN_LIST_REQ, handle_get_ban_list);
+    def.on(ASN1_EVENT::DELETE_USER, handle_delete_user);
 
     QTcpServer server;
 
@@ -84,6 +130,7 @@ int main(int argc, char *argv[]) {
             client_state_map.insert(client_socket, client_state_t{});
 
             client_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+            client_socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
 
             QObject::connect(client_socket, &QTcpSocket::readyRead, [client_socket]() {
                 asn1_server_read_response(client_socket, def);
@@ -94,10 +141,14 @@ int main(int argc, char *argv[]) {
                 if (client_state_map.contains(client_socket)) {
                     uint64_t uid = client_state_map[client_socket].id;
                     uint64_t v_rid = client_state_map[client_socket].current_voice_room_id;
+                    bool was_logged_in = (client_state_map[client_socket].state == SUCCESS);
                     client_state_map.remove(client_socket);
                     voice_room_remove_user(uid);
                     if (v_rid > 0) {
                         broadcast_room_list();
+                    }
+                    if (was_logged_in) {
+                        broadcast_member_list();
                     }
                 } else {
                     client_state_map.remove(client_socket);
@@ -108,6 +159,25 @@ int main(int argc, char *argv[]) {
     });
 
     init_voice_server(port);
+
+    // Periodic lightweight TCP heartbeat so half-open sockets (VPN toggle / sudden network loss)
+    // fail OS TCP retransmission and disconnect cleanly instead of hanging for hours.
+    QTimer tcp_heartbeat_timer;
+    QObject::connect(&tcp_heartbeat_timer, &QTimer::timeout, []() {
+        asn1_node hb = NULL;
+        if (asn1_create_element(def.definitions, "ChatProtocol.ProtocolMessage", &hb) != ASN1_SUCCESS) return;
+        qint64 uptime = qMax<qint64>(0, QDateTime::currentSecsSinceEpoch() - server_start_timestamp);
+        asn1_write_value(hb, "", "system", 1);
+        asn1_write_unsigned64(hb, "system.cpu-load", 0);
+        asn1_write_unsigned64(hb, "system.uptime", static_cast<uint64_t>(uptime));
+        for (auto it = client_state_map.begin(); it != client_state_map.end(); ++it) {
+            if (it.value().state == SUCCESS && it.key() && it.key()->isOpen()) {
+                asn1_server_send_packet(it.key(), hb);
+            }
+        }
+        asn1_delete_structure(&hb);
+    });
+    tcp_heartbeat_timer.start(10000);
 
     if (server.listen(QHostAddress::Any, port)) {
         qDebug() << "Server listening on port" << port << "...";

@@ -112,6 +112,14 @@ void asn1_write_byte_array(asn1_node element, const char* name, QByteArray value
     asn1_write_value(element, name, value.data(), value.size());
 }
 
+inline bool asn1_read_bool(asn1_node root, const char *name) {
+    char buffer[8] = {};
+    int len = sizeof(buffer);
+    int ret = asn1_read_value(root, name, buffer, &len);
+    if (ret != ASN1_SUCCESS) return false;
+    return QString::fromLatin1(buffer).compare("TRUE", Qt::CaseInsensitive) == 0;
+}
+
 inline void asn1_write_bool(asn1_node element, const char* name, bool val) {
     asn1_write_value(element, name, val ? "TRUE" : "FALSE", 1);
 }

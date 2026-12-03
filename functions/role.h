@@ -16,7 +16,7 @@
 
 inline bool user_is_admin(uint64_t user_id) {
     if (user_id == 0) return false;
-    return db_scalar(db, "SELECT is_admin FROM users WHERE id = ?", {user_id}).toBool();
+    return db_scalar(db, "SELECT is_admin FROM users WHERE id = ?", {qulonglong(user_id)}).toBool();
 }
 
 inline int get_user_power(uint64_t user_id, const QString &perm_name) {
@@ -29,7 +29,7 @@ inline int get_user_power(uint64_t user_id, const QString &perm_name) {
               "JOIN role_permissions rp ON ur.role_id = rp.role_id "
               "JOIN permissions p ON rp.permission_id = p.id "
               "WHERE ur.user_id = ? AND p.name = ?;");
-    q.addBindValue(user_id);
+    q.addBindValue(qulonglong(user_id));
     q.addBindValue(perm_name);
     if (q.exec() && q.next()) {
         return q.value(0).toInt();
@@ -59,7 +59,7 @@ inline void recheck_active_user_permissions(uint64_t target_user_id = 0, uint64_
         if (v_rid > 0 && (target_room_id == 0 || target_room_id == v_rid)) {
             QSqlQuery q(db);
             q.prepare("SELECT needed_voice_join_power, needed_speak_power FROM rooms WHERE id = ?");
-            q.addBindValue(v_rid);
+            q.addBindValue(qulonglong(v_rid));
             if (q.exec() && q.next()) {
                 int needed_voice = q.value(0).toInt();
                 int needed_speak = q.value(1).toInt();
@@ -96,7 +96,7 @@ inline void recheck_active_user_permissions(uint64_t target_user_id = 0, uint64_
         if (c_rid > 0 && (target_room_id == 0 || target_room_id == c_rid)) {
             QSqlQuery q(db);
             q.prepare("SELECT needed_chat_join_power FROM rooms WHERE id = ?");
-            q.addBindValue(c_rid);
+            q.addBindValue(qulonglong(c_rid));
             if (q.exec() && q.next()) {
                 int needed_chat = q.value(0).toInt();
                 int user_chat_power = is_admin ? 1000000 : get_user_power(uid, "u_chat_join_power");
@@ -153,7 +153,7 @@ inline void handle_get_roles(QTcpSocket* client_socket, asn1_node element) {
                        "FROM permissions p "
                        "LEFT JOIN role_permissions rp ON p.id = rp.permission_id AND rp.role_id = ? "
                        "ORDER BY p.id ASC;");
-        perm_q.addBindValue(role_id);
+        perm_q.addBindValue(qulonglong(role_id));
 
         QJsonObject perms_obj;
         if (perm_q.exec()) {
@@ -232,7 +232,7 @@ inline void handle_update_role_perms(QTcpSocket* client_socket, asn1_node elemen
         q.prepare("INSERT INTO role_permissions (role_id, permission_id, value) "
                   "VALUES (?, (SELECT id FROM permissions WHERE name = ?), ?) "
                   "ON CONFLICT(role_id, permission_id) DO UPDATE SET value = excluded.value;");
-        q.addBindValue(role_id);
+        q.addBindValue(qulonglong(role_id));
         q.addBindValue(perm_name);
         q.addBindValue(val);
         q.exec();
@@ -246,8 +246,9 @@ inline void handle_update_role_perms(QTcpSocket* client_socket, asn1_node elemen
             uint64_t uid = it.value().id;
             bool is_admin = user_is_admin(uid);
             bool can_kick = is_admin || user_has_permission(uid, "u_can_kick_users");
+            bool can_ban = is_admin || user_has_permission(uid, "u_can_ban_users");
             send_tcp_response_event(it.key(), ASN1_RESPONE_EVENT::RESPONSE_PERMS_UPDATED, SUCCESS,
-                                    QString("%1:%2").arg(is_admin ? 1 : 0).arg(can_kick ? 1 : 0));
+                                    QString("%1:%2:%3").arg(is_admin ? 1 : 0).arg(can_kick ? 1 : 0).arg(can_ban ? 1 : 0));
         }
     }
     recheck_active_user_permissions(0, 0);
@@ -261,7 +262,7 @@ inline void handle_delete_role(QTcpSocket* client_socket, asn1_node element) {
     }
 
     uint64_t role_id = asn1_read_int(element, "delete-role.role-id");
-    db_update(db, "DELETE FROM roles WHERE id = ?;", {role_id});
+    db_update(db, "DELETE FROM roles WHERE id = ?;", {qulonglong(role_id)});
 
     // qDebug() << "Admin" << client_state.id << "deleted role:" << role_id;
     send_tcp_response_event(client_socket, ASN1_RESPONE_EVENT::RESPONSE_DELETE_ROLE, SUCCESS, "Role deleted");
@@ -283,7 +284,7 @@ inline void handle_get_user_roles(QTcpSocket* client_socket, asn1_node element) 
               "FROM roles r "
               "LEFT JOIN user_roles ur ON r.id = ur.role_id AND ur.user_id = ? "
               "ORDER BY r.id ASC;");
-    q.addBindValue(target_user_id);
+    q.addBindValue(qulonglong(target_user_id));
 
     QJsonArray arr;
     if (q.exec()) {
@@ -319,13 +320,13 @@ inline void handle_assign_user_roles(QTcpSocket* client_socket, asn1_node elemen
     uint64_t target_user_id = asn1_read_int(element, "assign-user-roles.user-id");
     QString role_ids_str = asn1_read_string(element, "assign-user-roles.role-ids");
 
-    db_update(db, "DELETE FROM user_roles WHERE user_id = ?;", {target_user_id});
+    db_update(db, "DELETE FROM user_roles WHERE user_id = ?;", {qulonglong(target_user_id)});
 
     QStringList ids = role_ids_str.split(',', Qt::SkipEmptyParts);
     for (const QString &id_str : ids) {
         uint64_t rid = id_str.trimmed().toULongLong();
         if (rid > 0) {
-            db_update(db, "INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?);", {target_user_id, rid});
+            db_update(db, "INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?);", {qulonglong(target_user_id), qulonglong(rid)});
         }
     }
 
@@ -334,10 +335,11 @@ inline void handle_assign_user_roles(QTcpSocket* client_socket, asn1_node elemen
 
     bool is_target_admin = user_is_admin(target_user_id);
     bool can_target_kick = is_target_admin || user_has_permission(target_user_id, "u_can_kick_users");
+    bool can_target_ban = is_target_admin || user_has_permission(target_user_id, "u_can_ban_users");
     for (auto it = client_state_map.begin(); it != client_state_map.end(); ++it) {
         if (it.value().id == target_user_id && it.key() && it.key()->isOpen()) {
             send_tcp_response_event(it.key(), ASN1_RESPONE_EVENT::RESPONSE_PERMS_UPDATED, SUCCESS,
-                                    QString("%1:%2").arg(is_target_admin ? 1 : 0).arg(can_target_kick ? 1 : 0));
+                                    QString("%1:%2:%3").arg(is_target_admin ? 1 : 0).arg(can_target_kick ? 1 : 0).arg(can_target_ban ? 1 : 0));
         }
     }
     recheck_active_user_permissions(target_user_id, 0);
