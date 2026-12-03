@@ -46,6 +46,7 @@ bundle_deps() {
     local target="$1"
     ldd "$target" 2>/dev/null | awk '/=> \// {print $1, $3}' | while read -r soname path; do
         if [[ -z "$path" || ! -f "$path" ]]; then continue; fi
+        soname="$(basename "$soname")"
         if is_excluded_lib "$soname"; then continue; fi
         if [[ ! -f "$OUT_DIR/lib/$soname" ]]; then
             cp -L "$path" "$OUT_DIR/lib/$soname"
