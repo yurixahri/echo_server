@@ -5,12 +5,13 @@ Headless, stateful, and server-authoritative backend daemon for the Echo voice a
 
 ## Quick Review
 
-- **Server-Authoritative State:** Centralized permission verification, room sessions, and user records.
+- **Cross-Platform (Windows & Linux):** Runs natively on Windows and Linux (with portable deployment script and `systemd` unit).
+- **Server-Authoritative State:** Centralized permission verification, room sessions, live stream sessions, bans, and user records.
 - **Dual Transport Architecture:**
-  - **TCP Control Channel:** ASN.1 DER-encoded control protocol with length-prefixed framing.
-  - **UDP Voice Channel:** Low-latency Opus audio routing with 29-byte packed headers and realtime power enforcement.
+  - **TCP Control Channel:** ASN.1 DER-encoded control protocol with length-prefixed framing and keepalive heartbeat.
+  - **UDP Voice & Stream Channel:** Low-latency Opus audio and H.264/MPEG-4 live stream video/audio relay with 29-byte packed headers, realtime power enforcement, and automatic stale peer cleanup.
 - **Strict Decoupling:** Voice routing and chat rooms exist on separate layers; changing voice channels never interrupts chat sessions.
-- **Privacy-First Storage:** Hard-deletions immediately unlink physical files from disk and delete database rows.
+- **Moderation & Privacy-First Storage:** Kick, Ban/Unban with Ban List, and Admin Delete User (full cascade of messages, roles, bans, avatar, and uploaded files). Hard-deletions immediately unlink physical files from disk and delete database rows.
 - **Proof-of-Work Registration:** Client UUID allocations are gated by dynamic SHA-256 challenges to mitigate spam.
 - **Automated Database Migrations:** SQLite schema initializes and migrates automatically without data loss.
 
@@ -20,31 +21,50 @@ Headless, stateful, and server-authoritative backend daemon for the Echo voice a
 
 ### Prerequisites
 
-- **Compiler:** GCC 13+ (MinGW-w64 on Windows or native GCC/Clang on Linux) with C++20 support.
-- **Qt Version:** Qt 6.5+ (Core, Network, Sqlite).
+- **Compiler:** GCC 13+ (MSYS2 UCRT64 on Windows or native GCC/Clang on Linux) with C++20 support.
+- **Qt Version:** Qt 6.5+ (`core`, `network`, `sql` with SQLite driver).
 - **Libraries:**
   - `libtasn1`
-  - `zlib` (Not use, for now)
+  - `zlib`
 
 ### Build Instructions
 
-##### Windows
-To build this project, please install msys2 and get the lasted [mingw-w64-x86_64-qt6-base](https://packages.msys2.org/packages/mingw-w64-x86_64-qt6-base) and [mingw-w64-x86_64-qt6-static](https://packages.msys2.org/packages/mingw-w64-x86_64-qt6-static), this is a static build project. You can use Qtcreator from mingw for gui, or just use qmake and build:
+#### Windows (MSYS2 UCRT64)
+MSYS2 has moved to **UCRT64** (dropping `mingw64`). Install MSYS2 and use the **MSYS2 UCRT64** shell to install [mingw-w64-ucrt-x86_64-qt6-base](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-qt6-base) and [mingw-w64-ucrt-x86_64-qt6-static](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-qt6-static). You can use Qt Creator from UCRT64 or build from CLI:
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/yurixahri/echo.git
-cd echo
+git clone https://github.com/yurixahri/echo_server.git
+cd echo_server
 
-# 2. Run qmake with your static Qt installation
-qmake echo.pro -spec win32-g++ "CONFIG+=release"
+# 2. Run qmake with your UCRT64 static Qt installation
+qmake echo_server.pro -spec win32-g++ "CONFIG+=release"
 
 # 3. Compile
 mingw32-make -j$(nproc)
 ```
 
-The resulting binary will be output to `release/echo_server` (or `release/echo_server.exe`).
-Only support Windows for now.
+The resulting binary will be output to `release/echo_server.exe`.
+
+#### Linux (Arch / Ubuntu / Fedora)
+Install Qt 6 (`qt6-base` with SQLite plugin), `libtasn1`, `zlib`, and optionally `patchelf` (for portable packaging):
+
+```bash
+# 1. Clone repository
+git clone https://github.com/yurixahri/echo_server.git
+cd echo_server
+
+# 2. Build in Release mode
+mkdir -p build && cd build
+qmake6 ../echo_server.pro CONFIG+=release
+make -j$(nproc)
+
+# 3. (Optional) Package a portable tarball + systemd unit in dist/
+cd ..
+bash deploy_linux.sh
+```
+
+The compiled binary will be output to `build/echo_server` (or packaged into `dist/echo_server-*-linux-x86_64.tar.gz`).
 
 
 
@@ -129,7 +149,7 @@ frpc.exe -c frpc.toml
 ```
 
 ### Linux
-Since I have not compiled in linux yet, I can't test it out, but let assume it works, use NginX
+On Linux, Nginx `stream` supports both TLS-terminated TCP and UDP proxying:
 ```
 stream {
     upstream echo_backend_tcp {

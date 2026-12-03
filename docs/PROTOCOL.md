@@ -84,13 +84,22 @@ Each connection (`QTcpSocket*`) is tracked in `client_state_map`:
 | `[32]` | `poke-user` | `handle_poke_user` | Routes poke event to target user socket. |
 | `[33]` | `get-members-req` | `handle_get_members` | Returns sorted member list with online and admin indicators. |
 | `[34]` | `get-member-detail-req` | `handle_get_member_detail` | Returns detailed member card including assigned role names. |
+| `[35]` | `stream-state-update` | `handle_stream_state_update` | Starts or stops a user's live stream session and broadcasts room list updates. |
+| `[36]` | `stream-watch-req` | `handle_stream_watch_req` | Adds/removes a viewer for a streamer's UDP feed and requests a keyframe on join. |
+| `[37]` | `get-stream-info-req` | `handle_get_stream_info` | Returns active stream metadata (resolution, FPS, bitrate, title, viewer count). |
+| `[39]` | `ban-user` | `handle_ban_user` | Checks `u_can_ban_users`, inserts ban record, notifies & disconnects target user. |
+| `[40]` | `unban-user` | `handle_unban_user` | Checks `u_can_ban_users` and deletes the target user's ban record. |
+| `[41]` | `get-ban-list-req` | `handle_get_ban_list` | Checks `u_can_ban_users` and returns the full server ban list. |
+| `[43]` | `delete-user` | `handle_delete_user` | Admin-only full cascade deletion of user, messages, roles, bans, avatar, and uploaded files. |
 
 ---
 
-## 5. Voice UDP Server Pipeline
+## 5. Voice & Stream UDP Server Pipeline
 
-1. **Datagram Arrival:** `voice_udp_server->receiveDatagram()`.
+1. **Datagram Arrival:** `voice_udp_server->receiveDatagram()` (4 MB OS socket buffers configured after `bind()`).
 2. **Header Parsing:** Reads 29-byte packed header (`voice_packet_header_t`).
-3. **Validation:** Verifies `user_id` matches active client state and `room_id` matches current voice channel.
-4. **Permission Check:** Evaluates `u_speak_power >= channel_speak_power`. If insufficient, packet is dropped.
-5. **Fan-Out:** Re-broadcasts datagram to all other authenticated clients currently in the same voice channel.
+3. **Validation:** Verifies `user_id` matches active client state and `room_id` matches current voice channel; refreshes peer `last_seen` timestamp (peers silent > 15s are pruned automatically).
+4. **Permission Check:** For `VOICE_DATA`, evaluates `u_speak_power >= channel_speak_power`. If insufficient, packet is dropped.
+5. **Fan-Out:**
+   - Voice packets (`VOICE_DATA`, `VOICE_STATE`) are re-broadcast to all other authenticated clients in the same voice room.
+   - Stream packets (`VOICE_STREAM_VIDEO`, `VOICE_STREAM_AUDIO`) are relayed only to clients subscribed via `stream-watch-req` `[36]`.

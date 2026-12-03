@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-`echo_server` is a headless, lightweight C++20 and Qt 6.11 server backend managing stateful client TCP sessions, SQLite database storage in WAL mode, and real-time UDP voice routing.
+`echo_server` is a headless, lightweight C++20 and Qt 6 server backend (Windows & Linux) managing stateful client TCP sessions, SQLite database storage in WAL mode, and real-time UDP voice & live stream routing.
 
 For the complete TCP/UDP API, wire fields, server handler behavior, and event
 diagrams, see [API_REFERENCE.md](API_REFERENCE.md).
@@ -43,6 +43,7 @@ diagrams, see [API_REFERENCE.md](API_REFERENCE.md).
     - `role_permissions`: Role-to-permission mapping with power values.
     - `user_roles`: User assignment to roles (cascades on delete).
     - `messages`: Message payloads, types, room associations.
+    - `bans`: Banned users (`user_id`, `uuid`, `name`, `ip`, `reason`, `banned_by`, `banned_at`).
     - `server_settings`: Key-value storage for server configuration.
 
 ---
@@ -58,15 +59,21 @@ diagrams, see [API_REFERENCE.md](API_REFERENCE.md).
   - Handles message hard-deletion (removes database record and immediately unlinks associated disk files).
 
 - **[functions/user.h](../functions/user.h)**
-  - Manages client connection lifecycle, UUID validation, and PoW challenge generation/verification.
+  - Manages client connection lifecycle, UUID validation, duplicate-session cleanup, and PoW challenge generation/verification.
   - Handles admin privilege claiming via one-time token.
   - Generates member list rosters and user detail profile cards (including assigned role names).
   - Routes poke notifications between clients.
+  - Implements moderation handlers: `handle_ban_user`, `handle_unban_user`, `handle_get_ban_list`, and `handle_delete_user` (transactional full cascade deleting messages, roles, bans, user row, avatar, and uploaded room files).
 
 - **[functions/voice.h](../functions/voice.h)**
-  - Dedicated UDP voice server thread running an event loop on `QUdpSocket`.
-  - Dispatches voice datagrams based on room membership.
-  - Enforces `u_speak_power >= channel_speak_power` on every datagram to ensure real-time mute enforcement without room re-entry.
+  - Dedicated UDP voice & stream server thread running an event loop on `QUdpSocket` (4 MB send/receive socket buffers configured post-bind).
+  - Dispatches voice datagrams based on room membership and relays live stream video/audio packets to subscribed viewers.
+  - Enforces `u_speak_power >= channel_speak_power` on every voice datagram to ensure real-time mute enforcement without room re-entry.
+  - Runs a 15-second stale peer sweeper to prune ghost voice endpoints after network drops.
+
+- **[functions/stream.h](../functions/stream.h)**
+  - Tracks active live streams per room and per-streamer viewer subscriptions (`handle_stream_state_update`, `handle_stream_watch_req`, `handle_get_stream_info`).
+  - Automatically requests an IDR keyframe when a new viewer subscribes.
 
 - **[functions/file.h](../functions/file.h)**
   - Manages chunked file uploads and downloads.
@@ -92,3 +99,10 @@ diagrams, see [API_REFERENCE.md](API_REFERENCE.md).
 
 - **[utils/asn1_parser.h](../utils/asn1_parser.h)**
   - ASN.1 DER parser and serializer wrappers for the server socket listener.
+
+---
+
+## 6. Packaging & Deployment
+
+- **[deploy_linux.sh](../deploy_linux.sh)**
+  - Bundles `echo_server`, `ChatProtocol.asn`, `sql/`, non-system shared libraries (`lib/`), Qt6 SQL/TLS plugins (`plugins/`), `qt.conf`, and `echo-server.service` into a portable `dist/echo_server-*-linux-x86_64.tar.gz` archive.
