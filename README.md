@@ -6,10 +6,10 @@ Headless, stateful, and server-authoritative backend daemon for the Echo voice a
 ## Quick Review
 
 - **Cross-Platform (Windows & Linux):** Runs natively on Windows and Linux (with portable deployment script and `systemd` unit).
-- **Server-Authoritative State:** Centralized permission verification, room sessions, live stream sessions, bans, and user records.
+- **Server-Authoritative State:** Centralized permission verification, voice room user capacity limits (`limit_clients`), room sessions, live stream sessions, bans, and user records.
 - **Dual Transport Architecture:**
   - **TCP Control Channel:** ASN.1 DER-encoded control protocol with length-prefixed framing and keepalive heartbeat.
-  - **UDP Voice & Stream Channel:** Low-latency Opus audio and H.264/MPEG-4 live stream video/audio relay with 29-byte packed headers, realtime power enforcement, and automatic stale peer cleanup.
+  - **UDP Voice & Stream Channel:** Low-latency Opus audio and H.264/MPEG-4 live stream video/audio relay with 29-byte packed headers, per-room ChaCha20-Poly1305 AEAD encryption (verify-only zero-copy relay with automatic key rotation), realtime power enforcement, and automatic stale peer cleanup.
 - **Strict Decoupling:** Voice routing and chat rooms exist on separate layers; changing voice channels never interrupts chat sessions.
 - **Moderation & Privacy-First Storage:** Kick, Ban/Unban with Ban List, and Admin Delete User (full cascade of messages, roles, bans, avatar, and uploaded files). Hard-deletions immediately unlink physical files from disk and delete database rows.
 - **Proof-of-Work Registration:** Client UUID allocations are gated by dynamic SHA-256 challenges to mitigate spam.

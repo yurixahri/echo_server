@@ -44,7 +44,8 @@ ChatProtocol DEFINITIONS EXPLICIT TAGS ::= BEGIN
 		unban-user					[40] UnbanUser,
 		get-ban-list-req			[41] GetBanListReq,
 		ban-list					[42] BanList,
-		delete-user					[43] DeleteUser
+		delete-user					[43] DeleteUser,
+		udp-session-key				[44] UdpSessionKey
     }
 
     ChatMessage ::= SEQUENCE {
@@ -129,7 +130,8 @@ ChatProtocol DEFINITIONS EXPLICIT TAGS ::= BEGIN
 		has-password 			BOOLEAN OPTIONAL,
 		needed-voice-join-power INTEGER OPTIONAL,
 		needed-chat-join-power 	INTEGER OPTIONAL,
-		needed-speak-power 		INTEGER OPTIONAL
+		needed-speak-power 		INTEGER OPTIONAL,
+		limit-clients 			INTEGER OPTIONAL
 	}
 
 	CreateRoom ::= SEQUENCE {
@@ -263,7 +265,8 @@ ChatProtocol DEFINITIONS EXPLICIT TAGS ::= BEGIN
 		password 				UTF8String,
 		needed-voice-join-power INTEGER,
 		needed-chat-join-power 	INTEGER,
-		needed-speak-power 		INTEGER
+		needed-speak-power 		INTEGER,
+		limit-clients 			INTEGER OPTIONAL
 	}
 
 	PokeUser ::= SEQUENCE {
@@ -333,6 +336,11 @@ ChatProtocol DEFINITIONS EXPLICIT TAGS ::= BEGIN
 
 	DeleteUser ::= SEQUENCE {
 		user-id					INTEGER
+	}
+
+	UdpSessionKey ::= SEQUENCE {
+		key						OCTET STRING,
+		room-id					INTEGER
 	}
 
 END

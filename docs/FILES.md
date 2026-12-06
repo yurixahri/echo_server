@@ -28,7 +28,7 @@ diagrams, see [API_REFERENCE.md](API_REFERENCE.md).
   - Configures SQLite in `WAL` journal mode with `NORMAL` synchronicity.
   - Executes initial schema creation from `sql/schema.sql` on fresh setup.
   - Generates secure random setup token for claiming initial server admin privileges.
-  - Automatically executes incremental schema migrations (e.g. adding `needed_voice_join_power`, `needed_chat_join_power`, `needed_speak_power` to `rooms`, and populating default roles `Guest`, `Member`, `Admin`).
+  - Automatically executes incremental schema migrations (e.g. adding `limit_clients`, `needed_voice_join_power`, `needed_chat_join_power`, `needed_speak_power` to `rooms`, and populating default roles `Guest`, `Member`, `Admin`).
   - Provides scalar and update query execution helpers (`db_scalar`, `db_update`).
 
 - **[db/user.h](../db/user.h)**
@@ -67,7 +67,8 @@ diagrams, see [API_REFERENCE.md](API_REFERENCE.md).
 
 - **[functions/voice.h](../functions/voice.h)**
   - Dedicated UDP voice & stream server thread running an event loop on `QUdpSocket` (4 MB send/receive socket buffers configured post-bind).
-  - Dispatches voice datagrams based on room membership and relays live stream video/audio packets to subscribed viewers.
+  - Manages per-room 32-byte ChaCha20-Poly1305 AEAD keys (`voice_room_keys`) with automatic rotation on leave/kick/ban/disconnect and a 3-second previous-key grace window.
+  - Verifies Poly1305 authentication tags once and relays encrypted voice/stream datagrams zero-copy without re-encryption.
   - Enforces `u_speak_power >= channel_speak_power` on every voice datagram to ensure real-time mute enforcement without room re-entry.
   - Runs a 15-second stale peer sweeper to prune ghost voice endpoints after network drops.
 
@@ -99,6 +100,9 @@ diagrams, see [API_REFERENCE.md](API_REFERENCE.md).
 
 - **[utils/asn1_parser.h](../utils/asn1_parser.h)**
   - ASN.1 DER parser and serializer wrappers for the server socket listener.
+
+- **[utils/udp_crypto.h](../utils/udp_crypto.h)**
+  - Header-only RFC 8439 ChaCha20-Poly1305 AEAD verification (`udp_verify_packet`) for zero-copy encrypted UDP relay.
 
 ---
 

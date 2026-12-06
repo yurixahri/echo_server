@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${1:-$SCRIPT_DIR/build}"
 BIN="$BUILD_DIR/echo_server"
-VERSION="1.0.3"
+VERSION="1.0.4"
 DIST_NAME="echo_server-linux-x86_64-${VERSION}"
 OUT_DIR="$SCRIPT_DIR/dist/$DIST_NAME"
 

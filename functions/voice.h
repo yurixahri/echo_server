@@ -13,9 +13,11 @@
 #include <QMetaObject>
 #include <QCoreApplication>
 #include <QTimer>
+#include <QRandomGenerator>
 #include <QDebug>
 #include <cstring>
 #include "common/types.h"
+#include "utils/udp_crypto.h"
 
 extern QMap<QTcpSocket*, client_state_t> client_state_map;
 
@@ -27,6 +29,7 @@ struct voice_peer_t {
     qint64 last_active = 0;
     bool is_mute = false;
     bool is_deaf = false;
+    bool udp_encrypted = false;
 };
 
 struct stream_session_t {
@@ -50,10 +53,87 @@ inline QMap<uint64_t, voice_peer_t> voice_peers;
 inline QMap<uint64_t, QSet<uint64_t>> voice_room;
 inline QMap<uint64_t, uint64_t> voice_authorized_users;
 inline QMap<uint64_t, bool> voice_user_can_speak;
+struct room_udp_key_t {
+    QByteArray current_key;
+    QByteArray prev_key;
+    qint64 prev_key_expires_ms = 0;
+    uint64_t server_tx_nonce = 0;
+};
+inline QMap<uint64_t, room_udp_key_t> voice_room_keys;
 inline QMap<uint64_t, stream_session_t> stream_sessions;
 inline QMutex voice_auth_mutex;
 constexpr int VOICE_MAX_AUDIO_PAYLOAD = 1200;
 constexpr int STREAM_MAX_UDP_PAYLOAD = 1400;
+constexpr qint64 ROOM_KEY_GRACE_MS = 3000;
+
+void broadcast_room_udp_key(uint64_t room_id, const QByteArray &key);
+
+inline QByteArray voice_generate_random_key() {
+    QByteArray key(UDP_CRYPTO_KEY_SIZE, Qt::Uninitialized);
+    QRandomGenerator::system()->generate(
+        reinterpret_cast<quint32*>(key.data()),
+        reinterpret_cast<quint32*>(key.data() + UDP_CRYPTO_KEY_SIZE));
+    return key;
+}
+
+inline QByteArray voice_room_ensure_key_locked(uint64_t room_id) {
+    room_udp_key_t &rk = voice_room_keys[room_id];
+    if (rk.current_key.size() != UDP_CRYPTO_KEY_SIZE) {
+        rk.current_key = voice_generate_random_key();
+        rk.prev_key.clear();
+        rk.prev_key_expires_ms = 0;
+        rk.server_tx_nonce = 0;
+    }
+    return rk.current_key;
+}
+
+inline QByteArray voice_get_room_key(uint64_t room_id) {
+    if (room_id == 0) return QByteArray();
+    QMutexLocker locker(&voice_auth_mutex);
+    return voice_room_ensure_key_locked(room_id);
+}
+
+inline void voice_room_rotate_key_locked(uint64_t room_id) {
+    if (room_id == 0) return;
+    if (!voice_room.contains(room_id) || voice_room[room_id].isEmpty()) {
+        voice_room_keys.remove(room_id);
+        return;
+    }
+    room_udp_key_t &rk = voice_room_keys[room_id];
+    if (rk.current_key.size() == UDP_CRYPTO_KEY_SIZE) {
+        rk.prev_key = rk.current_key;
+        rk.prev_key_expires_ms = QDateTime::currentMSecsSinceEpoch() + ROOM_KEY_GRACE_MS;
+    }
+    rk.current_key = voice_generate_random_key();
+    rk.server_tx_nonce = 0;
+    QByteArray new_key = rk.current_key;
+    QCoreApplication *app = QCoreApplication::instance();
+    if (app) {
+        QMetaObject::invokeMethod(app, [room_id, new_key]() {
+            broadcast_room_udp_key(room_id, new_key);
+        }, Qt::QueuedConnection);
+    }
+}
+
+inline bool voice_room_verify_datagram_locked(uint64_t room_id, const QByteArray &data,
+                                              voice_packet_header_t &out_plain_hdr,
+                                              QByteArray &out_matched_key) {
+    auto it = voice_room_keys.constFind(room_id);
+    if (it == voice_room_keys.constEnd()) return false;
+    const room_udp_key_t &rk = it.value();
+    if (rk.current_key.size() == UDP_CRYPTO_KEY_SIZE &&
+        udp_verify_packet(data, rk.current_key, out_plain_hdr)) {
+        out_matched_key = rk.current_key;
+        return true;
+    }
+    if (rk.prev_key.size() == UDP_CRYPTO_KEY_SIZE &&
+        QDateTime::currentMSecsSinceEpoch() <= rk.prev_key_expires_ms &&
+        udp_verify_packet(data, rk.prev_key, out_plain_hdr)) {
+        out_matched_key = rk.prev_key;
+        return true;
+    }
+    return false;
+}
 
 void broadcast_room_list();
 void notify_stream_info_changed(uint64_t streamer_id);
@@ -109,8 +189,9 @@ inline void voice_room_add_user(uint64_t room_id, uint64_t user_id, bool can_spe
 
 inline void voice_room_remove_user(uint64_t room_id, uint64_t user_id) {
     QMutexLocker locker(&voice_auth_mutex);
+    bool removed = false;
     if (voice_room.contains(room_id)) {
-        voice_room[room_id].remove(user_id);
+        removed = voice_room[room_id].remove(user_id);
         if (voice_room[room_id].isEmpty()) voice_room.remove(room_id);
     }
     if (voice_peers.contains(user_id) && voice_peers[user_id].room_id == room_id) {
@@ -121,12 +202,18 @@ inline void voice_room_remove_user(uint64_t room_id, uint64_t user_id) {
     }
     voice_user_can_speak.remove(user_id);
     stream_cleanup_user_locked(user_id);
+    if (removed) {
+        voice_room_rotate_key_locked(room_id);
+    }
 }
 
 inline void voice_room_remove_user(uint64_t user_id) {
     QMutexLocker locker(&voice_auth_mutex);
+    QList<uint64_t> affected_rooms;
     for (auto it = voice_room.begin(); it != voice_room.end(); ) {
-        it.value().remove(user_id);
+        if (it.value().remove(user_id)) {
+            affected_rooms.append(it.key());
+        }
         if (it.value().isEmpty()) {
             it = voice_room.erase(it);
         } else {
@@ -137,6 +224,9 @@ inline void voice_room_remove_user(uint64_t user_id) {
     voice_authorized_users.remove(user_id);
     voice_user_can_speak.remove(user_id);
     stream_cleanup_user_locked(user_id);
+    for (uint64_t rid : affected_rooms) {
+        voice_room_rotate_key_locked(rid);
+    }
 }
 
 inline void handle_voice_datagrams() {
@@ -146,33 +236,47 @@ inline void handle_voice_datagrams() {
         QNetworkDatagram datagram = voice_udp_server->receiveDatagram();
         QByteArray data = datagram.data();
         if (data.size() < (int)sizeof(voice_packet_header_t)) continue;
-        if (data.size() > (int)sizeof(voice_packet_header_t) + STREAM_MAX_UDP_PAYLOAD) continue;
+        if (data.size() > (int)sizeof(voice_packet_header_t) + STREAM_MAX_UDP_PAYLOAD + UDP_CRYPTO_OVERHEAD) continue;
 
-        const voice_packet_header_t *hdr = reinterpret_cast<const voice_packet_header_t*>(data.constData());
-        if (hdr->magic != 0x4543484F) continue;
+        voice_packet_header_t raw_hdr;
+        std::memcpy(&raw_hdr, data.constData(), sizeof(voice_packet_header_t));
+        if (raw_hdr.magic != 0x4543484F) continue;
 
-        uint64_t uid = hdr->user_id;
-        uint64_t rid = hdr->room_id;
-        int payload_size = data.size() - sizeof(voice_packet_header_t);
-        if (hdr->payload_size != payload_size) continue;
-        if (hdr->packet_type == VOICE_DATA &&
-            (payload_size == 0 || payload_size > VOICE_MAX_AUDIO_PAYLOAD)) continue;
-        if (hdr->packet_type == STREAM_VIDEO_DATA &&
-            (payload_size <= (int)sizeof(stream_chunk_header_t) || payload_size > STREAM_MAX_UDP_PAYLOAD)) continue;
-        if (hdr->packet_type == STREAM_AUDIO_DATA &&
-            (payload_size == 0 || payload_size > VOICE_MAX_AUDIO_PAYLOAD)) continue;
-        if (hdr->packet_type == STREAM_KEYFRAME_REQ &&
-            payload_size != (int)sizeof(uint64_t)) continue;
-        if (hdr->packet_type != VOICE_PING && hdr->packet_type != VOICE_STATE &&
-            hdr->packet_type != VOICE_LEAVE && hdr->packet_type != VOICE_DATA &&
-            hdr->packet_type != STREAM_VIDEO_DATA && hdr->packet_type != STREAM_KEYFRAME_REQ &&
-            hdr->packet_type != STREAM_AUDIO_DATA) continue;
+        uint64_t uid = raw_hdr.user_id;
+        uint64_t rid = raw_hdr.room_id;
+        bool is_encrypted = (raw_hdr.packet_type & VOICE_FLAG_ENCRYPTED) != 0;
 
         QMutexLocker locker(&voice_auth_mutex);
         if (voice_authorized_users.value(uid) != rid ||
             !voice_room.contains(rid) || !voice_room[rid].contains(uid)) {
             continue;
         }
+
+        voice_packet_header_t plain_hdr;
+        QByteArray matched_key;
+        if (is_encrypted) {
+            if (!voice_room_verify_datagram_locked(rid, data, plain_hdr, matched_key)) {
+                continue;
+            }
+        } else {
+            int wire_payload_size = data.size() - static_cast<int>(sizeof(voice_packet_header_t));
+            if (raw_hdr.payload_size != wire_payload_size) continue;
+            plain_hdr = raw_hdr;
+        }
+
+        int payload_size = plain_hdr.payload_size;
+        if (plain_hdr.packet_type == VOICE_DATA &&
+            (payload_size == 0 || payload_size > VOICE_MAX_AUDIO_PAYLOAD)) continue;
+        if (plain_hdr.packet_type == STREAM_VIDEO_DATA &&
+            (payload_size <= (int)sizeof(stream_chunk_header_t) || payload_size > STREAM_MAX_UDP_PAYLOAD)) continue;
+        if (plain_hdr.packet_type == STREAM_AUDIO_DATA &&
+            (payload_size == 0 || payload_size > VOICE_MAX_AUDIO_PAYLOAD)) continue;
+        if (plain_hdr.packet_type == STREAM_KEYFRAME_REQ &&
+            payload_size != (int)sizeof(uint64_t)) continue;
+        if (plain_hdr.packet_type != VOICE_PING && plain_hdr.packet_type != VOICE_STATE &&
+            plain_hdr.packet_type != VOICE_LEAVE && plain_hdr.packet_type != VOICE_DATA &&
+            plain_hdr.packet_type != STREAM_VIDEO_DATA && plain_hdr.packet_type != STREAM_KEYFRAME_REQ &&
+            plain_hdr.packet_type != STREAM_AUDIO_DATA) continue;
 
         // Update peer record
         bool is_new_peer = !voice_peers.contains(uid);
@@ -182,24 +286,25 @@ inline void handle_voice_datagrams() {
         peer.user_id = uid;
         peer.room_id = rid;
         peer.last_active = QDateTime::currentSecsSinceEpoch();
+        peer.udp_encrypted = is_encrypted;
         bool prev_mute = peer.is_mute;
         bool prev_deaf = peer.is_deaf;
-        bool is_voice_pkt = (hdr->packet_type == VOICE_PING ||
-                             hdr->packet_type == VOICE_DATA ||
-                             hdr->packet_type == VOICE_STATE);
+        bool is_voice_pkt = (plain_hdr.packet_type == VOICE_PING ||
+                             plain_hdr.packet_type == VOICE_DATA ||
+                             plain_hdr.packet_type == VOICE_STATE);
         if (is_voice_pkt) {
-            peer.is_mute = (hdr->is_mute != 0);
-            peer.is_deaf = (hdr->is_deaf != 0);
+            peer.is_mute = (plain_hdr.is_mute != 0);
+            peer.is_deaf = (plain_hdr.is_deaf != 0);
         }
 
-        if (is_new_peer || hdr->packet_type == VOICE_STATE) {
+        if (is_new_peer || plain_hdr.packet_type == VOICE_STATE) {
             if (is_new_peer || (is_voice_pkt && (prev_mute != peer.is_mute || prev_deaf != peer.is_deaf))) {
                 voice_trigger_room_list_broadcast();
             }
-            if (hdr->packet_type == VOICE_STATE) continue;
+            if (plain_hdr.packet_type == VOICE_STATE) continue;
         }
 
-        if (hdr->packet_type == VOICE_LEAVE) {
+        if (plain_hdr.packet_type == VOICE_LEAVE) {
             if (voice_room.contains(rid)) {
                 voice_room[rid].remove(uid);
                 if (voice_room[rid].isEmpty()) voice_room.remove(rid);
@@ -207,11 +312,53 @@ inline void handle_voice_datagrams() {
             voice_peers.remove(uid);
             voice_authorized_users.remove(uid);
             stream_cleanup_user_locked(uid);
+            voice_room_rotate_key_locked(rid);
             voice_trigger_room_list_broadcast();
             continue;
         }
 
-        if (hdr->packet_type == VOICE_DATA) {
+        // Zero-copy relay helpers:
+        // - SSL sender -> SSL peers: forward exact `data` (0 decrypts, 0 re-encrypts!)
+        // - Lazy-decrypt ONCE only if a non-SSL peer is present
+        // - Plain sender -> SSL peers: lazy-encrypt ONCE with room key (1 encrypt total, not N!)
+        QByteArray lazy_plain_wire;
+        QByteArray lazy_sealed_wire;
+        auto send_relay = [&](const voice_peer_t &dest) {
+            if (dest.udp_encrypted) {
+                if (is_encrypted) {
+                    voice_udp_server->writeDatagram(data, dest.address, dest.port);
+                } else {
+                    if (lazy_sealed_wire.isEmpty()) {
+                        QByteArray rk = voice_room_ensure_key_locked(rid);
+                        uint64_t ctr = UDP_SERVER_NONCE_FLAG | (++voice_room_keys[rid].server_tx_nonce);
+                        QByteArray pl = data.mid(static_cast<int>(sizeof(voice_packet_header_t)));
+                        lazy_sealed_wire = udp_seal_packet(plain_hdr, pl, rk, ctr);
+                    }
+                    if (!lazy_sealed_wire.isEmpty()) {
+                        voice_udp_server->writeDatagram(lazy_sealed_wire, dest.address, dest.port);
+                    }
+                }
+            } else {
+                if (!is_encrypted) {
+                    voice_udp_server->writeDatagram(data, dest.address, dest.port);
+                } else {
+                    if (lazy_plain_wire.isEmpty()) {
+                        voice_packet_header_t dec_hdr;
+                        QByteArray dec_pl;
+                        if (udp_open_packet(data, matched_key, dec_hdr, dec_pl)) {
+                            lazy_plain_wire.reserve(static_cast<int>(sizeof(voice_packet_header_t)) + dec_pl.size());
+                            lazy_plain_wire.append(reinterpret_cast<const char*>(&dec_hdr), sizeof(voice_packet_header_t));
+                            lazy_plain_wire.append(dec_pl);
+                        }
+                    }
+                    if (!lazy_plain_wire.isEmpty()) {
+                        voice_udp_server->writeDatagram(lazy_plain_wire, dest.address, dest.port);
+                    }
+                }
+            }
+        };
+
+        if (plain_hdr.packet_type == VOICE_DATA) {
             if (peer.is_mute || !voice_user_can_speak.value(uid, true)) continue;
 
             qint64 now_sec = QDateTime::currentSecsSinceEpoch();
@@ -221,10 +368,10 @@ inline void handle_voice_datagrams() {
                 const voice_peer_t &dest = voice_peers[dest_uid];
                 if (dest.user_id != uid && dest.room_id == rid && !dest.is_deaf && dest.port > 0 &&
                     (now_sec - dest.last_active <= 15)) {
-                    voice_udp_server->writeDatagram(data, dest.address, dest.port);
+                    send_relay(dest);
                 }
             }
-        } else if (hdr->packet_type == STREAM_VIDEO_DATA || hdr->packet_type == STREAM_AUDIO_DATA) {
+        } else if (plain_hdr.packet_type == STREAM_VIDEO_DATA || plain_hdr.packet_type == STREAM_AUDIO_DATA) {
             auto s_it = stream_sessions.find(uid);
             if (s_it == stream_sessions.end() || !s_it.value().is_streaming || s_it.value().room_id != rid) {
                 continue;
@@ -248,18 +395,27 @@ inline void handle_voice_datagrams() {
                 if (dest_uid == uid || !voice_peers.contains(dest_uid)) continue;
                 const voice_peer_t &dest = voice_peers[dest_uid];
                 if (dest.room_id == rid && dest.port > 0 && (now_sec - dest.last_active <= 15)) {
-                    voice_udp_server->writeDatagram(data, dest.address, dest.port);
+                    send_relay(dest);
                 }
             }
-        } else if (hdr->packet_type == STREAM_KEYFRAME_REQ) {
+        } else if (plain_hdr.packet_type == STREAM_KEYFRAME_REQ) {
             uint64_t target_streamer_id = 0;
-            std::memcpy(&target_streamer_id, data.constData() + sizeof(voice_packet_header_t), sizeof(uint64_t));
+            if (is_encrypted) {
+                voice_packet_header_t dec_hdr;
+                QByteArray dec_pl;
+                if (!udp_open_packet(data, matched_key, dec_hdr, dec_pl) || dec_pl.size() != (int)sizeof(uint64_t)) {
+                    continue;
+                }
+                std::memcpy(&target_streamer_id, dec_pl.constData(), sizeof(uint64_t));
+            } else {
+                std::memcpy(&target_streamer_id, data.constData() + sizeof(voice_packet_header_t), sizeof(uint64_t));
+            }
             auto s_it = stream_sessions.find(target_streamer_id);
             if (s_it != stream_sessions.end() && s_it.value().is_streaming &&
                 s_it.value().viewers.contains(uid) && voice_peers.contains(target_streamer_id)) {
                 const voice_peer_t &streamer_peer = voice_peers[target_streamer_id];
                 if (streamer_peer.port > 0) {
-                    voice_udp_server->writeDatagram(data, streamer_peer.address, streamer_peer.port);
+                    send_relay(streamer_peer);
                 }
             }
         }
@@ -374,16 +530,11 @@ inline void stream_request_keyframe_from_streamer(uint64_t streamer_id, uint64_t
     voice_server_worker_t &worker = voice_server_worker();
     QMetaObject::invokeMethod(worker.context, [streamer_id, requester_id, room_id]() {
         if (!voice_udp_server) return;
-        QHostAddress addr;
-        quint16 port = 0;
-        {
-            QMutexLocker locker(&voice_auth_mutex);
-            if (!voice_peers.contains(streamer_id)) return;
-            const voice_peer_t &peer = voice_peers[streamer_id];
-            if (peer.room_id != room_id || peer.port == 0) return;
-            addr = peer.address;
-            port = peer.port;
-        }
+        QMutexLocker locker(&voice_auth_mutex);
+        if (!voice_peers.contains(streamer_id)) return;
+        const voice_peer_t &peer = voice_peers[streamer_id];
+        if (peer.room_id != room_id || peer.port == 0) return;
+
         voice_packet_header_t hdr;
         hdr.magic = 0x4543484F;
         hdr.packet_type = STREAM_KEYFRAME_REQ;
@@ -394,10 +545,20 @@ inline void stream_request_keyframe_from_streamer(uint64_t streamer_id, uint64_t
         hdr.is_deaf = 0;
         hdr.payload_size = static_cast<uint16_t>(sizeof(uint64_t));
 
-        QByteArray pkt;
-        pkt.append(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-        pkt.append(reinterpret_cast<const char*>(&streamer_id), sizeof(streamer_id));
-        voice_udp_server->writeDatagram(pkt, addr, port);
+        QByteArray payload(reinterpret_cast<const char*>(&streamer_id), sizeof(streamer_id));
+        if (peer.udp_encrypted) {
+            QByteArray rk = voice_room_ensure_key_locked(room_id);
+            uint64_t ctr = UDP_SERVER_NONCE_FLAG | (++voice_room_keys[room_id].server_tx_nonce);
+            QByteArray sealed = udp_seal_packet(hdr, payload, rk, ctr);
+            if (!sealed.isEmpty()) {
+                voice_udp_server->writeDatagram(sealed, peer.address, peer.port);
+            }
+        } else {
+            QByteArray pkt;
+            pkt.append(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+            pkt.append(payload);
+            voice_udp_server->writeDatagram(pkt, peer.address, peer.port);
+        }
     }, Qt::QueuedConnection);
 }
 

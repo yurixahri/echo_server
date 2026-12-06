@@ -24,7 +24,7 @@
 #endif
 
 #ifndef ECHO_SERVER_VERSION
-#define ECHO_SERVER_VERSION "1.0.3"
+#define ECHO_SERVER_VERSION "1.0.4"
 #endif
 
 static void print_startup_banner() {

@@ -56,6 +56,10 @@ inline void run_database_migrations() {
         room_cols.insert(q.value(1).toString());
     }
 
+    if (!room_cols.contains("limit_clients")) {
+        q.exec("ALTER TABLE rooms ADD COLUMN limit_clients INTEGER DEFAULT 0;");
+        qDebug() << "Migration: added limit_clients to rooms";
+    }
     if (!room_cols.contains("needed_voice_join_power")) {
         q.exec("ALTER TABLE rooms ADD COLUMN needed_voice_join_power INTEGER DEFAULT 0;");
         qDebug() << "Migration: added needed_voice_join_power to rooms";

@@ -1,7 +1,7 @@
 QT = core network sql
 
 CONFIG += c++20 cmdline
-VERSION = 1.0.3
+VERSION = 1.0.4
 DEFINES += ECHO_SERVER_VERSION=\\\"$$VERSION\\\"
 
 # Release build size optimizations (strip symbols + dead-code elimination)
@@ -68,4 +68,5 @@ HEADERS += \
     functions/user.h \
     functions/voice.h \
     utils/asn1_parser.h \
+    utils/udp_crypto.h \
     utils/zlib_helper.h \

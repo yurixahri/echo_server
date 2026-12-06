@@ -10,6 +10,7 @@
 #include <QHostAddress>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QRandomGenerator>
 #include <QTimer>
 
 inline QString get_client_ip_str(QTcpSocket* socket) {

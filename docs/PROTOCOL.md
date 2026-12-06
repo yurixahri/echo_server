@@ -64,7 +64,7 @@ Each connection (`QTcpSocket*`) is tracked in `client_state_map`:
 | `[5]` | `new-user-proof` | `check_new_user_proof` | Verifies SHA-256 proof; registers new user and allocates ID. |
 | `[6]` | `claim-admin-privilege` | `claim_admin_privilege` | Validates one-time setup token and assigns permanent admin rights. |
 | `[10]` | `create-room` | `handle_create_room` | Validates `u_can_create_rooms` permission and inserts room. |
-| `[11]` | `join-room` | `handle_join_room` | Validates room password and chat/voice join power. `limit-clients` is stored but currently not enforced. |
+| `[11]` | `join-room` | `handle_join_room` | Validates room password, chat/voice join power, and voice `limit-clients` (`0` = unlimited; admins bypass). Pushes per-room UDP key on voice join. |
 | `[12]` | `update-server-settings`| `handle_update_server_settings`| Admin updates server name and password. |
 | `[13]` | `leave-room` | `handle_leave_room` | Leaves chat (0) or voice (1) room; cleans up routing tables. |
 | `[14]` | `file-upload-chunk` | `handle_file_upload_chunk` | Receives chunked file data; writes to `files/room/<room_id>/`. |
@@ -80,7 +80,7 @@ Each connection (`QTcpSocket*`) is tracked in `client_state_map`:
 | `[27]` | `get-user-roles-req` | `handle_get_user_roles` | Returns assigned status for target user. |
 | `[29]` | `assign-user-roles` | `handle_assign_user_roles` | Updates user roles and enforces permissions in realtime. |
 | `[30]` | `kick-user` | `handle_kick_user` | Checks `u_can_kick_users` and removes the target from voice; it does not disconnect the client. |
-| `[31]` | `update-room` | `handle_update_room` | Updates room configuration. Password changes kick active occupants. |
+| `[31]` | `update-room` | `handle_update_room` | Updates room name, password, power thresholds, and `limit-clients`. Password changes kick active occupants. |
 | `[32]` | `poke-user` | `handle_poke_user` | Routes poke event to target user socket. |
 | `[33]` | `get-members-req` | `handle_get_members` | Returns sorted member list with online and admin indicators. |
 | `[34]` | `get-member-detail-req` | `handle_get_member_detail` | Returns detailed member card including assigned role names. |
@@ -91,15 +91,16 @@ Each connection (`QTcpSocket*`) is tracked in `client_state_map`:
 | `[40]` | `unban-user` | `handle_unban_user` | Checks `u_can_ban_users` and deletes the target user's ban record. |
 | `[41]` | `get-ban-list-req` | `handle_get_ban_list` | Checks `u_can_ban_users` and returns the full server ban list. |
 | `[43]` | `delete-user` | `handle_delete_user` | Admin-only full cascade deletion of user, messages, roles, bans, avatar, and uploaded files. |
+| `[44]` | `udp-session-key` | *(Server → Client)* | Pushes 32-byte per-room ChaCha20-Poly1305 key on voice join and rotates/broadcasts on leave, kick, ban, or disconnect. |
 
 ---
 
 ## 5. Voice & Stream UDP Server Pipeline
 
 1. **Datagram Arrival:** `voice_udp_server->receiveDatagram()` (4 MB OS socket buffers configured after `bind()`).
-2. **Header Parsing:** Reads 29-byte packed header (`voice_packet_header_t`).
-3. **Validation:** Verifies `user_id` matches active client state and `room_id` matches current voice channel; refreshes peer `last_seen` timestamp (peers silent > 15s are pruned automatically).
+2. **Header Parsing:** Reads 29-byte packed header (`voice_packet_header_t`); strips `VOICE_FLAG_ENCRYPTED (0x80)` to get `raw_type`.
+3. **Validation & AEAD Verification:** Verifies `user_id` matches active client state and `room_id` matches current voice channel; refreshes peer `last_seen` timestamp (peers silent > 15s are pruned automatically). If `VOICE_FLAG_ENCRYPTED` is set, verifies the RFC 8439 ChaCha20-Poly1305 tag once against the room's current key (or previous key within the 3-second rotation grace window) — forged/tampered packets are dropped.
 4. **Permission Check:** For `VOICE_DATA`, evaluates `u_speak_power >= channel_speak_power`. If insufficient, packet is dropped.
-5. **Fan-Out:**
-   - Voice packets (`VOICE_DATA`, `VOICE_STATE`) are re-broadcast to all other authenticated clients in the same voice room.
-   - Stream packets (`VOICE_STREAM_VIDEO`, `VOICE_STREAM_AUDIO`) are relayed only to clients subscribed via `stream-watch-req` `[36]`.
+5. **Zero-Copy Fan-Out:**
+   - Voice packets (`VOICE_DATA`, `VOICE_STATE`) are relayed as-is (without re-encrypting) to all other authenticated clients in the same voice room.
+   - Stream packets (`STREAM_VIDEO_DATA`, `STREAM_AUDIO_DATA`) are relayed as-is only to clients subscribed via `stream-watch-req` `[36]`.

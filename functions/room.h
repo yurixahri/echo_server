@@ -26,7 +26,7 @@ inline void send_room_list_packet(QTcpSocket* client_socket) {
     if (!client_socket || !client_socket->isOpen()) return;
 
     QSqlQuery query(db);
-    if (!query.exec("SELECT id, name, (password IS NOT NULL AND password != ''), needed_voice_join_power, needed_chat_join_power, needed_speak_power FROM rooms ORDER BY id ASC")) {
+    if (!query.exec("SELECT id, name, (password IS NOT NULL AND password != ''), needed_voice_join_power, needed_chat_join_power, needed_speak_power, limit_clients FROM rooms ORDER BY id ASC")) {
         // qDebug() << "Failed to query rooms:" << query.lastError().text();
         return;
     }
@@ -96,6 +96,7 @@ inline void send_room_list_packet(QTcpSocket* client_socket) {
         asn1_write_unsigned64(element, (item_prefix + ".needed-voice-join-power").toUtf8().constData(), query.value(3).toULongLong());
         asn1_write_unsigned64(element, (item_prefix + ".needed-chat-join-power").toUtf8().constData(), query.value(4).toULongLong());
         asn1_write_unsigned64(element, (item_prefix + ".needed-speak-power").toUtf8().constData(), query.value(5).toULongLong());
+        asn1_write_unsigned64(element, (item_prefix + ".limit-clients").toUtf8().constData(), query.value(6).toULongLong());
         idx++;
     }
 
@@ -232,6 +233,28 @@ inline void handle_history_req(QTcpSocket* client_socket, asn1_node element) {
     send_room_message_history(client_socket, room_id, before_id, limit);
 }
 
+inline void send_room_udp_key_to_socket(QTcpSocket* client_socket, uint64_t room_id, const QByteArray &key) {
+    if (!client_socket || !client_socket->isOpen() || room_id == 0 || key.size() != UDP_CRYPTO_KEY_SIZE) return;
+    asn1_node elem = NULL;
+    if (asn1_create_element(def.definitions, "ChatProtocol.ProtocolMessage", &elem) == ASN1_SUCCESS) {
+        asn1_write_value(elem, "", "udp-session-key", 1);
+        asn1_write_value(elem, "udp-session-key.key", key.constData(), key.size());
+        asn1_write_unsigned64(elem, "udp-session-key.room-id", room_id);
+        asn1_server_send_packet(client_socket, elem);
+        asn1_delete_structure(&elem);
+    }
+}
+
+inline void broadcast_room_udp_key(uint64_t room_id, const QByteArray &key) {
+    if (room_id == 0 || key.size() != UDP_CRYPTO_KEY_SIZE) return;
+    for (auto it = client_state_map.begin(); it != client_state_map.end(); ++it) {
+        if (it.value().state == SUCCESS && it.value().current_voice_room_id == room_id &&
+            it.key() && it.key()->isOpen()) {
+            send_room_udp_key_to_socket(it.key(), room_id, key);
+        }
+    }
+}
+
 inline void handle_join_room(QTcpSocket* client_socket, asn1_node element) {
     client_state_t &client_state = client_state_map[client_socket];
     if (client_state.state != SUCCESS) {
@@ -259,6 +282,7 @@ inline void handle_join_room(QTcpSocket* client_socket, asn1_node element) {
         return;
     }
 
+    int limit_clients = query.value(1).toInt();
     int needed_voice_power = query.value(2).toInt();
     int needed_chat_power = query.value(3).toInt();
 
@@ -283,6 +307,21 @@ inline void handle_join_room(QTcpSocket* client_socket, asn1_node element) {
                     QString("Insufficient voice join power (needed: %1, your power: %2)").arg(needed_voice_power).arg(user_voice_power));
                 return;
             }
+            if (limit_clients > 0 && client_state.current_voice_room_id != room_id) {
+                int current_count = 0;
+                for (auto it = client_state_map.begin(); it != client_state_map.end(); ++it) {
+                    if (it.value().state == SUCCESS &&
+                        it.value().current_voice_room_id == room_id &&
+                        it.value().id != client_state.id) {
+                        current_count++;
+                    }
+                }
+                if (current_count >= limit_clients) {
+                    send_tcp_response_event(client_socket, ASN1_RESPONE_EVENT::RESPONSE_JOIN_ROOM, FAILED,
+                        QString("Voice room is full (%1/%2)").arg(current_count).arg(limit_clients));
+                    return;
+                }
+            }
         }
         if (client_state.current_voice_room_id > 0 &&
             client_state.current_voice_room_id != room_id) {
@@ -293,6 +332,7 @@ inline void handle_join_room(QTcpSocket* client_socket, asn1_node element) {
 
         client_state.current_voice_room_id = room_id;
         voice_room_add_user(room_id, client_state.id, can_speak);
+        send_room_udp_key_to_socket(client_socket, room_id, voice_get_room_key(room_id));
         // qDebug() << "User" << client_state.id << "validated voice for room" << room_id;
         send_tcp_response_event(client_socket, ASN1_RESPONE_EVENT::RESPONSE_JOIN_ROOM, SUCCESS, QString("%1:1").arg(room_id));
         broadcast_room_list();
@@ -539,6 +579,7 @@ inline void handle_update_room(QTcpSocket* client_socket, asn1_node element) {
     uint64_t v_power = asn1_read_int(element, "update-room.needed-voice-join-power");
     uint64_t c_power = asn1_read_int(element, "update-room.needed-chat-join-power");
     uint64_t s_power = asn1_read_int(element, "update-room.needed-speak-power");
+    uint64_t limit_clients = asn1_read_int(element, "update-room.limit-clients");
 
     if (room_id == 0 || name.isEmpty()) {
         send_tcp_response_event(client_socket, ASN1_RESPONE_EVENT::RESPONSE_UPDATE_ROOM, FAILED, "Invalid room data");
@@ -547,11 +588,11 @@ inline void handle_update_room(QTcpSocket* client_socket, asn1_node element) {
 
     bool ok = false;
     if (password == "__CLEAR__") {
-        ok = db_update(db, "UPDATE rooms SET name = ?, password = NULL, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(room_id)});
+        ok = db_update(db, "UPDATE rooms SET name = ?, password = NULL, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ?, limit_clients = ? WHERE id = ?", {name, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(limit_clients), qulonglong(room_id)});
     } else if (!password.isEmpty()) {
-        ok = db_update(db, "UPDATE rooms SET name = ?, password = ?, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, password, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(room_id)});
+        ok = db_update(db, "UPDATE rooms SET name = ?, password = ?, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ?, limit_clients = ? WHERE id = ?", {name, password, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(limit_clients), qulonglong(room_id)});
     } else {
-        ok = db_update(db, "UPDATE rooms SET name = ?, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ? WHERE id = ?", {name, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(room_id)});
+        ok = db_update(db, "UPDATE rooms SET name = ?, needed_voice_join_power = ?, needed_chat_join_power = ?, needed_speak_power = ?, limit_clients = ? WHERE id = ?", {name, qulonglong(v_power), qulonglong(c_power), qulonglong(s_power), qulonglong(limit_clients), qulonglong(room_id)});
     }
 
     if (ok) {
